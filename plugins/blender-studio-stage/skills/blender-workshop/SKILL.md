@@ -213,8 +213,10 @@ What each knob is for, the studio introduces; this only says where it sits in Bl
 
 ## Not this workshop's
 
-To share the piece, send the .blend with what it reads from outside packed in — saved from full
-Blender, or it opens with no menus for someone without the add-on.
+Sharing the piece. Two things are true of a .blend sent to someone else: it needs what it reads
+from outside to travel with it, and it keeps the studio layout's hidden menus — without the
+add-on it opens with no top bar, saved from full Blender or not. How to deal with either, look
+up in this Blender when it comes to that.
 
 ---
 Verified on Blender 5.2.2 LTS, the official MCP add-on 1.0.3 and its server at main@dbbf836, on
