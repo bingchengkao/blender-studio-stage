@@ -16,7 +16,7 @@ machine, and Blender's window in front of them.
 |---|---|---|
 | Frame | yes, built in | Blender renders frame N headless, the same every time (Cycles too: its seed is fixed by default). |
 | Look values | yes | Custom properties `look_…` on the scene, driving materials, lights and objects; readable with no add-on loaded. |
-| Panel | yes | The Studio panel in Blender lists the controls; drag one and the picture follows — on an M5 MacBook Pro, about 0.2 s in EEVEE, 2–8 s to clear in Cycles. |
+| Panel | yes | The Studio panel in Blender lists the knobs; drag one and the picture follows — on an M5 MacBook Pro, about 0.2 s in EEVEE, 2–8 s to clear in Cycles. |
 | Saved looks | yes | The same panel saves named sets of look values to `looks/` beside the .blend and brings them back. |
 | Master | yes | `export.py`, one command: MP4, ProRes, PNG sequence or a still, at draft, final or finer quality. The panel's Export runs the same. |
 | Defect check | yes, for Claude | `check.py`, one command, about a second: broken drivers, missing files, look values keyframed or driven, post switched off, physics not baked (geometry-node simulations and disk caches excepted) — what the picture cannot show. The panel does not run it. |

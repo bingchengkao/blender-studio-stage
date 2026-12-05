@@ -6,7 +6,7 @@
 # Each step prints OK or FAIL with the likely why in plain words; RECORD is what to keep in the note,
 # RESULT the outcome. It leaves the piece as it was: the look value it moves is put back in any case,
 # nothing is saved, and a stand-in camera for the headless frame exists only in this process.
-# Verified on Blender 5.2.2 LTS (macOS), official MCP add-on 1.0.3, MCP server main@dbbf836.
+# Verified on Blender 5.2.2 LTS and 5.3.0 (macOS), official MCP add-on 1.0.3, MCP server main@dbbf836.
 import datetime, importlib, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time
 from math import radians
 import bpy
@@ -397,7 +397,7 @@ def check_knob(who, opened):
     while state["shading"] != "RENDERED" and time.time() < end:
         time.sleep(0.5)
         state = ch.run(STATE)
-    need(state["key"] is not None, "a look value", state["key"] or "the piece has no number control with a range to move")
+    need(state["key"] is not None, "a look value", state["key"] or "the piece has no number knob with a range to move")
     need(not state["playing"], "paused", "the animation is paused" if not state["playing"] else
          "the animation is playing: pause it, then run this again")
     need(state["shading"] == "RENDERED", "rendered view", "the view shows the rendered picture"

@@ -5,7 +5,7 @@
 # One PROBLEM line each, then RESULT; exit 1 when anything is found.
 # Not covered: geometry-node simulation zones left unbaked (5.2 offers no baked flag to read), and
 # physics baked to a disk cache beside the .blend, which a copy saved elsewhere renders frozen.
-# Verified on Blender 5.2.2 LTS.
+# Verified on Blender 5.2.2 LTS and 5.3.0.
 import os, sys
 import bpy
 
@@ -21,10 +21,10 @@ def problem(text):
 
 controls = (sc["studio"].to_dict() if "studio" in sc else {}).get("controls", {})
 
-# A control whose look value is gone: the panel drops it without a word.
+# A knob whose look value is gone: the panel drops it without a word.
 for key, c in controls.items():
     if key not in sc:
-        problem("The control '%s' points at look value %s, which no longer exists." % (c.get("label", key), key))
+        problem("The knob '%s' points at look value %s, which no longer exists." % (c.get("label", key), key))
 
 
 def actions(ad):
@@ -38,7 +38,7 @@ def actions(ad):
 
 
 # A broken driver leaves its property at the last value it computed: the picture looks right and the
-# control does nothing. One that needs Python stops the same way in a Blender that runs no scripts.
+# knob does nothing. One that needs Python stops the same way in a Blender that runs no scripts.
 sc.frame_set(sc.frame_start)  # drivers say whether they are valid once evaluated
 seen = set()
 for idb in bpy.data.all_ids:
@@ -50,7 +50,7 @@ for idb in bpy.data.all_ids:
         where = "%s %s%s" % (type(idb).__name__, idb.name, "" if owner is idb else " (its node tree)")
         for fc in ad.drivers:
             if owner == sc and fc.data_path.startswith('["look_'):  # the add-on blocks Ctrl+D, not every way in
-                problem("Look value %s has a driver: its control no longer follows their drag." % fc.data_path[2:-2])
+                problem("Look value %s has a driver: its knob no longer follows their drag." % fc.data_path[2:-2])
             d = fc.driver
             if d.type == "SCRIPTED" and not d.is_simple_expression:
                 problem("Driver on %s %s needs Python (`%s`): it stops in their Blender, which runs no scripts."
@@ -69,8 +69,17 @@ for idb in bpy.data.all_ids:
                                     problem("Look value %s is keyframed: it snaps back when time moves."
                                             % fc.data_path[2:-2])
 
-# Post their view shows but the master would not.
-if sc.compositing_node_group is not None and not sc.render.use_compositing:
+# Post their view shows but the master would not. From 5.3 a scene holds a list of compositor
+# effects, each with a switch for the view and one for renders; 5.2 has the one node group.
+effects = getattr(sc, "compositor_effects", None)
+if effects is None:
+    has_post = sc.compositing_node_group is not None
+else:
+    has_post = any(e.node_group is not None and e.enable_for_preview for e in effects)
+    for e in effects:
+        if e.node_group is not None and e.enable_for_preview and not e.enable_for_render:
+            problem("Post '%s' is off for renders: the master would come out without it." % e.name)
+if has_post and not sc.render.use_compositing:
     problem("Compositing is off for renders: the master would come out without post.")
 
 for path in bpy.utils.blend_paths(absolute=True, packed=False, local=False):

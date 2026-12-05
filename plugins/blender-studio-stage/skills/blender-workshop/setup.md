@@ -62,17 +62,16 @@ commit, it starts in under a second and needs no network once fetched.
    Its first run fetches the server. If the newest server and the released add-on do not get
    along, pin the commit the add-on's release was tagged from instead.
 6. Start the workshop's note with this line: load this plugin's skill,
-   `blender-studio-stage:blender-workshop`, before any Blender work. In the note, call the plugin's
-   folder its `installPath` in `~/.claude/plugins/installed_plugins.json`, never a path: the path
-   changes with every update.
+   `blender-studio-stage:blender-workshop`, before any Blender work. Keep the plugin's path out
+   of the note: it changes with every update, and the skill says where its folder is each time
+   it loads.
 7. A conversation has only the channel it started with, so the work goes on in a new one.
 
 ## Versions
 
-A piece and all its parts keep the versions they started with until delivery. Blender, its add-ons
-and this plugin belong to the machine, so updating them is offered only when a new piece starts,
-after asking whether another piece is still under way: it would change too. Blender's extension
-update refreshes its repositories' lists only when told to (`blender -c extension update --help`),
+Blender, its add-ons and this plugin belong to the machine, so updating them is offered only when
+a new piece starts, after asking whether another piece is still under way: it would change too.
+Blender's extension update refreshes its repositories' lists only when told to (`blender -c extension update --help`),
 and updates every extension that has a newer version.
 
 The one exception: when the `studio_stage` add-on in Blender is a different version from the one

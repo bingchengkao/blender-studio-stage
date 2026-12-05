@@ -3,16 +3,19 @@
 # A piece is a scene carrying a "studio" property: {"lang", "mode", "controls"}. Its look values
 # are plain scene custom properties named look_*: a number, a colour (float array, colour subtype),
 # a choice (int with items) or an on/off. Range, items and hint live in each property's UI data,
-# label / group / rank in studio["controls"]. Rank 1-3 is the lowest control mode that lays it
+# label / group / rank in studio["controls"]. Rank 1-3 is the lowest knob mode that lays it
 # open; in a lower one it folds under its group's More, and a look value not listed under Other's.
 # Rank 0 is the post set, open in every mode. Nothing here is needed to render or check a piece.
 #
 # Opening a piece strips the window to the camera view and this panel, and keeps it there: the view
-# cannot be orbited or clicked into, only zoomed. "Open full Blender" undoes all of it. Scripts run
-# through the channel still select freely; what they leave selected is cleared between calls.
+# cannot be orbited or clicked into, only zoomed. A film gets a strip of Blender's timeline under
+# the picture, in a workspace the piece carries from the starter; a still, or a piece without
+# that workspace, gets the picture alone and, for a film, a time slider in the panel. "Open full
+# Blender" undoes all of it. Scripts run through the channel still select freely; what they leave
+# selected is cleared between calls.
 #
 # Export runs export.py beside this file in a headless Blender, on a copy saved when it is pressed.
-# Verified on Blender 5.2.2 LTS, macOS.
+# Verified on Blender 5.2.2 LTS and 5.3.0, macOS.
 import functools
 import json
 import os
@@ -31,6 +34,7 @@ from bpy.app.handlers import persistent
 from bpy_extras.view3d_utils import location_3d_to_region_2d
 
 CATEGORY = "Studio"
+STRIP = "studio_stage"  # marks the workspace with the timeline strip; holds the name of the one to go back to
 PREVIOUS = ".previous"  # file name of the look kept automatically before another is loaded
 
 STRINGS = {
@@ -63,7 +67,7 @@ STRINGS = {
         "left_min": " · about {m} min {s} s left", "left_s": " · about {s} s left",
         "slower": "The picture here is slower while exporting",
         "done": "Exported:", "open_folder": "Show in folder", "failed": "Export failed: {why}",
-        "more": "More ({n})", "other": "Other", "tip_more": "Controls kept folded away; click to open or fold them",
+        "more": "More ({n})", "other": "Other", "tip_more": "Knobs kept folded away; click to open or fold them",
     },
     "zh-Hant": {
         "save": "存檔", "saved": "已存檔", "fit": "回到整張", "time": "時間",
@@ -97,9 +101,13 @@ STRINGS = {
     },
 }
 
-# studio: the layout is on · duration: the time slider's range · looks: cached list of saved
-# looks · fit: what the frame was last fitted to · more: groups whose More is open, till a file opens.
-_state = {"studio": False, "duration": None, "looks": None, "fit": None, "more": set()}
+# studio: the layout is on · busy: on its way there, a step per timer tick · run: counts those
+# journeys, so a step queued by an earlier one stops · layout: "full", the picture alone, or
+# "strip", over the timeline · duration: the film's length · looks: cached list of saved looks ·
+# fit: what the frame was last fitted to · more: groups whose More is open, till a file opens ·
+# guarded: the keys read from Blender's keymaps have their guards.
+_state = {"studio": False, "busy": False, "run": 0, "layout": None, "duration": None, "looks": None,
+          "fit": None, "more": set(), "guarded": False}
 
 
 # --- the piece ------------------------------------------------------------------------------
@@ -129,8 +137,8 @@ def text(scene, key, /, **kw):  # positional: a problem's own fields may be call
 
 
 def control_groups(scene):
-    """[(group, shown, more, is_post)] in the order the controls were written, post last; shown
-    and more are [(key, label)], more what the control mode leaves out. Look values with no control
+    """[(group, shown, more, is_post)] in the order the knobs were listed, post last; shown
+    and more are [(key, label)], more what the knob mode leaves out. Look values with no knob
     go under Other's more, so none is out of reach; one with no label goes by its hint."""
     studio = scene["studio"]
     mode = int(studio.get("mode", 1))
@@ -188,6 +196,7 @@ def ensure_time_prop(scene):
     if duration == _state["duration"]:
         return
     _state["duration"] = duration
+    fit_timeline()
     top = max(duration, 0.001)
     bpy.types.WindowManager.studio_time = bpy.props.FloatProperty(
         name="Time", min=0.0, max=top, soft_min=0.0, soft_max=top, precision=1, step=10,
@@ -207,8 +216,32 @@ def view3d_area(screen):
     return max(areas, key=lambda a: a.width * a.height) if areas else None
 
 
+def timeline_area(screen):
+    return next((a for a in screen.areas if a.type == "DOPESHEET_EDITOR"), None)
+
+
+def strip_workspace():
+    """The workspace a film is shown in: the picture over a strip of timeline. The starter carries
+    it; building one here would mean closing and splitting areas in their window."""
+    for ws in bpy.data.workspaces:
+        if (STRIP in ws and ws.library is None and ws.screens
+                and view3d_area(ws.screens[0]) and timeline_area(ws.screens[0])):
+            return ws
+    return None
+
+
+def full_workspace(strip):
+    """Where Open full Blender goes from the strip: the workspace they came from, if it can still
+    show the panel."""
+    usable = [w for w in bpy.data.workspaces if STRIP not in w and w.screens and view3d_area(w.screens[0])]
+    back = bpy.data.workspaces.get(str(strip[STRIP]))
+    return back if back in usable else (usable[0] if usable else None)
+
+
 def in_studio(context):
-    return _state["studio"] and context.screen is not None and context.screen.show_fullscreen
+    screen, ws = context.screen, context.workspace
+    return bool(_state["studio"] and screen is not None
+                and (screen.show_fullscreen or (ws is not None and STRIP in ws)))
 
 
 def select_toggles(space):
@@ -223,20 +256,72 @@ def deselect_all(view_layer):
         view_layer.objects.active = None
 
 
-def enter_studio():
-    win = main_window()
-    area = view3d_area(win.screen) if win else None
-    if area is None:
-        return
-    if win.screen.show_fullscreen:
-        # Maximized and fullscreen look the same from Python, and a maximized view refuses to go
-        # fullscreen: step back to the normal layout first.
-        with bpy.context.temp_override(window=win, area=area):
-            bpy.ops.screen.back_to_previous()
-        area = view3d_area(win.screen)
+def _run(op, win, area, **kw):
     region = next(r for r in area.regions if r.type == "WINDOW")
     with bpy.context.temp_override(window=win, area=area, region=region):
-        bpy.ops.screen.screen_full_area(use_hide_panels=True)
+        return op(**kw)
+
+
+def _bars_shown(screen):
+    # Blender's top and status bars. Hidden, the areas come as near the window's bottom as its side.
+    return min(a.y for a in screen.areas) > 2 * max(1, min(a.x for a in screen.areas))
+
+
+def enter_studio():
+    if _state["busy"]:
+        return  # already on its way: two at once would change the layout twice in a tick
+    _state["studio"] = _state["busy"] = True
+    _state["run"] += 1
+    _enter_step(0, _state["run"])
+
+
+def _enter_step(count, run, hidden=False):
+    # A step, then a tick's rest. Closing areas and showing or hiding regions in one tick crashed
+    # Blender; switching workspace, going fullscreen and stepping back are kept apart the same way.
+    if run != _state["run"] or not _state["busy"]:
+        return None  # left, or a file was opened, since this was queued
+    try:
+        win = main_window()
+        strip = None if is_still(bpy.context.scene) else strip_workspace()
+        marked = win is not None and STRIP in win.workspace
+        area = view3d_area(win.screen) if win else None
+        full = win is not None and win.screen.show_fullscreen
+        if win is None or count > 8:
+            raise RuntimeError("the studio layout could not be reached")
+        if strip is not None and win.workspace != strip and not full:
+            strip[STRIP] = win.workspace.name
+            win.workspace = strip  # takes effect after this call returns
+        elif area is None:
+            raise RuntimeError("no 3D view to show the picture in")
+        elif full and strip is not None and not marked:
+            _leave_full(win)  # from the full-screen picture to the strip: that view gets its tools back
+        elif full and (marked or count == 0):
+            # In the strip's workspace, the second half of hiding the bars. Elsewhere, a view that
+            # may only be maximized: that looks the same from Python, and refuses to go fullscreen.
+            _run(bpy.ops.screen.back_to_previous, win, area)
+        elif strip is not None and _bars_shown(win.screen) and not hidden:
+            # Nothing hides Blender's bars but a view gone fullscreen; stepping back keeps them
+            # hidden. Tried once: if a Blender brings them back, the strip is shown with them.
+            _run(bpy.ops.screen.screen_full_area, win, area, use_hide_panels=True)
+            hidden = True
+        elif strip is None and marked and full_workspace(win.workspace) is not None:
+            win.workspace = full_workspace(win.workspace)
+        else:
+            if strip is None and not full:
+                _run(bpy.ops.screen.screen_full_area, win, area, use_hide_panels=True)
+            _settle(win)
+            return None
+        bpy.app.timers.register(functools.partial(_enter_step, count + 1, run, hidden), first_interval=0.1)
+    except Exception as ex:  # never leave them in a half-made layout that nothing watches
+        print("studio_stage: %s: %s" % (type(ex).__name__, ex), flush=True)
+        try:
+            leave_studio()
+        except Exception:
+            _state.update(studio=False, busy=False, layout=None)
+    return None
+
+
+def _settle(win):
     area = view3d_area(win.screen)
     space = area.spaces.active
     space.shading.type = "RENDERED"
@@ -250,24 +335,32 @@ def enter_studio():
     space.lock_camera = False  # zooming must never move the real camera
     for name in select_toggles(space):
         setattr(space, name, False)  # a click picks nothing; scripts still select
-    win.screen.use_play_properties_editors = True  # the time slider follows playback
-    _state["studio"] = True
+    win.screen.use_play_properties_editors = True  # the panel's clock follows playback
+    timeline = None if win.screen.show_fullscreen or STRIP not in win.workspace else timeline_area(win.screen)
+    _state["layout"] = "full" if timeline is None else "strip"
+    if timeline is not None:
+        win.screen.use_play_animation_editors = True
+        ts = timeline.spaces.active
+        ts.show_seconds = True
+        ts.show_region_header = False  # its buttons change the film's length and turn on auto-keying
+        bpy.context.scene.lock_frame_selection_to_range = True  # a drag stops at the film's ends
+    _guard_keys()
+    _state["busy"] = False
     deselect_all(bpy.context.view_layer)
     fit_camera()
+    fit_timeline()
     if not bpy.app.timers.is_registered(_tick):
         bpy.app.timers.register(_tick, first_interval=0.5)
 
 
-def leave_studio():
-    _state["studio"] = False
-    win = main_window()
-    area = view3d_area(win.screen) if win else None
-    if area is None:
-        return
-    if win.screen.show_fullscreen:
-        with bpy.context.temp_override(window=win, area=area):
-            bpy.ops.screen.back_to_previous()
-        area = view3d_area(win.screen)
+def _leave_full(win):
+    _run(bpy.ops.screen.back_to_previous, win, view3d_area(win.screen) or win.screen.areas[0])
+    area = view3d_area(win.screen)
+    if area is not None:
+        _restore(area)
+
+
+def _restore(area):
     space = area.spaces.active
     space.overlay.show_overlays = True
     space.show_gizmo = True
@@ -276,6 +369,30 @@ def leave_studio():
     space.show_region_tool_header = True
     for name in select_toggles(space):
         setattr(space, name, True)
+
+
+def leave_studio():
+    layout = _state["layout"]
+    _state.update(studio=False, busy=False, layout=None)
+    win = main_window()
+    if win is None:
+        return
+    marked = STRIP in win.workspace
+    if win.screen.show_fullscreen and marked:  # caught halfway through hiding the bars
+        _run(bpy.ops.screen.back_to_previous, win, win.screen.areas[0])
+    elif win.screen.show_fullscreen:
+        _leave_full(win)
+    elif layout == "full" and view3d_area(win.screen) is not None:
+        _restore(view3d_area(win.screen))  # the full-screen picture was left some other way
+    if marked and full_workspace(win.workspace) is not None:
+        win.workspace = full_workspace(win.workspace)  # that workspace's view was never stripped
+
+
+def fit_timeline():
+    win = main_window()
+    area = timeline_area(win.screen) if win and _state["layout"] == "strip" else None
+    if area is not None and STRIP in win.workspace:
+        _run(bpy.ops.action.view_all, win, area)  # the whole film across the strip
 
 
 def _fit_key(scene):
@@ -352,11 +469,15 @@ def _tick():
     if not is_piece(scene):
         return None
     ensure_time_prop(scene)
-    if not _state["studio"]:
+    if not _state["studio"] or _state["busy"]:
         return 0.5
     win = main_window()
-    if win is None or not win.screen.show_fullscreen:
-        leave_studio()  # they left some other way (Ctrl+Option+Space): undo the rest of it too
+    if (win is None or not (win.screen.show_fullscreen or STRIP in win.workspace)
+            or view3d_area(win.screen) is None):
+        leave_studio()  # the layout was left, or its view turned into another editor: undo the rest
+        return 0.5
+    if (_state["layout"] == "strip") != (not is_still(scene) and strip_workspace() is not None):
+        enter_studio()  # a still became a film or the other way round, or the strip's workspace arrived
         return 0.5
     if bpy.context.mode == "OBJECT":
         deselect_all(bpy.context.view_layer)  # what a script left selected, a stray key would move
@@ -656,6 +777,7 @@ class STUDIO_OT_fit(bpy.types.Operator):
 
     def execute(self, context):
         fit_camera()
+        fit_timeline()
         return {"FINISHED"}
 
 
@@ -912,15 +1034,20 @@ class STUDIO_PT_panel(bpy.types.Panel):
         save.operator("studio.save", text=t("save") if bpy.data.is_dirty else t("saved"), icon="FILE_TICK")
         row.operator("studio.fit", text=t("fit"), icon="ZOOM_ALL")
 
-        if scene.frame_end > scene.frame_start and hasattr(context.window_manager, "studio_time"):
+        if not is_still(scene) and hasattr(context.window_manager, "studio_time"):
             header, body = layout.panel("studio_time")
             header.label(text=t("time"))
             if body:
                 r = body.box().row(align=True)
                 playing = context.screen.is_animation_playing
                 r.operator("screen.animation_play", text="", icon="PAUSE" if playing else "PLAY")
-                r.prop(context.window_manager, "studio_time", text="", slider=True)
-                r.label(text=t("of_seconds", total="%g" % round(_state["duration"] or 0, 1)))
+                total = t("of_seconds", total="%g" % round(_state["duration"] or 0, 1))
+                if timeline_area(context.screen) is None:
+                    r.prop(context.window_manager, "studio_time", text="", slider=True)
+                    r.label(text=total)
+                else:  # they drag along the timeline; this is the clock, in plain seconds
+                    now = min(max(context.window_manager.studio_time, 0.0), _state["duration"] or 0.0)
+                    r.label(text="%.1f %s" % (now, total))
 
         for group, shown, more, post in control_groups(scene):
             header, body = layout.panel(_panel_id(group), default_closed=post)
@@ -966,9 +1093,8 @@ class STUDIO_PT_panel(bpy.types.Panel):
 # --- keeping the studio layout safe ---------------------------------------------------------
 
 # (keymap, space, key, value, modifiers). Orbiting, view and shading pies, wireframe, x-ray,
-# overlays, gizmos, walk, hiding, the sidebar and toolbar, maximize, and I / Ctrl+D over a control:
-# a keyframed or driven look value no longer follows their drag. Ctrl+Option+Space stays open:
-# it is how a Blender user leaves, and the timer notices.
+# overlays, gizmos, walk, hiding, the sidebar and toolbar, and I / Ctrl+D over a knob: a keyframed
+# or driven look value no longer follows their drag.
 GUARDED = [
     ("3D View", "VIEW_3D", "TRACKPADPAN", "ANY", {}),
     ("3D View", "VIEW_3D", "MOUSEROTATE", "ANY", {}),
@@ -984,11 +1110,36 @@ GUARDED = [
     ("3D View Generic", "VIEW_3D", "T", "PRESS", {}),
     ("Object Mode", "EMPTY", "H", "PRESS", {}),
     ("Object Mode", "EMPTY", "H", "PRESS", {"shift": True}),
-    ("Screen", "EMPTY", "SPACE", "PRESS", {"ctrl": True}),
     ("User Interface", "EMPTY", "I", "PRESS", {}),
     ("User Interface", "EMPTY", "D", "PRESS", {"ctrl": True}),
 ]
+# Keys read from the keymap in use rather than listed, whatever they are bound to on this system.
+# The timeline's own, all of them: they set the film's length, add markers, turn the strip into
+# another editor. And the ones that maximize a view, go fullscreen (over the strip that brings
+# Blender's bars back), step through workspaces or turn the view into another editor, panel and
+# all. Mouse items stay: the drag that scrubs is one. So do play and the arrow keys, the screen's.
+TIMELINE_KEYMAPS = ("Dopesheet", "Dopesheet Generic", "Animation", "Animation Channels", "Markers")
+LAYOUT_OPERATORS = {"Screen": ("screen.screen_full_area", "screen.workspace_cycle"),
+                    "Window": ("screen.space_type_set_or_cycle",)}
 _keymaps = []
+
+
+def _guard_keys():
+    # At the first studio layout, not at registration: the keymaps may not be filled in by then.
+    configs = bpy.context.window_manager.keyconfigs
+    if _state["guarded"] or not configs.addon:
+        return
+    _state["guarded"] = True
+    for name in TIMELINE_KEYMAPS + tuple(LAYOUT_OPERATORS):
+        theirs = configs.active.keymaps.get(name)
+        if theirs is None:
+            continue
+        km = configs.addon.keymaps.new(name=name, space_type=theirs.space_type, region_type=theirs.region_type)
+        for i in theirs.keymap_items:
+            if i.map_type == "KEYBOARD" and i.idname in LAYOUT_OPERATORS.get(name, (i.idname,)):
+                mods = {m: getattr(i, m) for m in ("any", "shift", "ctrl", "alt", "oskey", "hyper")}
+                _keymaps.append((km, km.keymap_items.new("studio.guard", i.type, i.value, key_modifier=i.key_modifier,
+                                                         repeat=i.repeat, **mods)))
 
 
 def _after_load():
@@ -1000,8 +1151,9 @@ def _after_load():
 
 @persistent
 def _on_load(_):
-    _state.update(studio=False, looks=None, fit=None, more=set())
-    if not bpy.app.background:
+    _state.update(studio=False, busy=False, layout=None, looks=None, fit=None, more=set())
+    _state["run"] += 1
+    if not bpy.app.background and not bpy.app.timers.is_registered(_after_load):
         bpy.app.timers.register(_after_load, first_interval=0.3)
 
 
@@ -1025,7 +1177,7 @@ def register():
             _keymaps.append((km, km.keymap_items.new("studio.guard", key, value, **mods)))
     bpy.app.handlers.load_post.append(_on_load)
     bpy.app.handlers.save_post.append(_on_save)
-    if not bpy.app.background:  # enabled while a piece is already open
+    if not bpy.app.background and not bpy.app.timers.is_registered(_after_load):  # enabled while a piece is open
         bpy.app.timers.register(_after_load, first_interval=0.3)
 
 
@@ -1045,6 +1197,8 @@ def unregister():
     _keymaps.clear()
     if hasattr(bpy.types.WindowManager, "studio_time"):
         del bpy.types.WindowManager.studio_time
-    _state.update(studio=False, duration=None, looks=None, fit=None, more=set())
+    _state.update(studio=False, busy=False, layout=None, duration=None, looks=None, fit=None, more=set(),
+                  guarded=False)
+    _state["run"] += 1
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
